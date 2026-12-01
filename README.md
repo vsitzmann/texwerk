@@ -160,6 +160,9 @@ must not be exposed to the open internet.
   from the desktop (onto the tree, a folder, or anywhere in the window), move
   files by dragging, rename, delete (restorable from history), set the main
   document.
+- **Tabs.** Every text file you open gets a tab above the editor, keeping your
+  caret and scroll position when you switch back. Middle-click closes a tab,
+  and open tabs are remembered per browser and project.
 - **Viewer.** The compiled PDF (PDF.js; keeps your place across recompiles,
   zoom, SyncTeX both ways: double-click the PDF to jump to the source;
   double-click the source — which still selects the word — or press
@@ -309,6 +312,7 @@ node test/e2e-bridge.ts <origin> <project> <mirrorDir>          # with a server 
 node test/e2e-latex-editing.ts <origin> <projectsRoot>          # completion, Enter and vim in Chromium
 node test/e2e-links-and-sync.ts <origin>                        # comment links, double-click to PDF, lineno fix
 node test/e2e-pdf-text-search.ts <origin>                       # selecting PDF text, Ctrl+F in the PDF and the editor
+node test/e2e-editor-tabs.ts <origin>                           # tabs: switching, closing, renames, following someone
 MODE=all node test/stress-bridge.ts <origin> <project> <mirrorDir> 8
 ```
 
