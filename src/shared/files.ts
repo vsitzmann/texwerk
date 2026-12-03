@@ -116,3 +116,32 @@ export function colorFor(key: string): string {
   for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0;
   return PALETTE[h % PALETTE.length];
 }
+
+/**
+ * Which removed paths reappear among the added ones of the same change: a
+ * file renamed, or a folder (and everything in it) moved, the way the server
+ * moves them, in one transaction. Maps each moved path to where it went.
+ * Removed paths that do not all fit one such move are taken as deleted.
+ */
+export function detectMoves(removed: string[], added: string[]): Map<string, string> {
+  if (!removed.length || removed.length !== added.length) return new Map();
+  const addedSet = new Set(added);
+  const first = removed[0].split('/');
+  for (const candidate of added) {
+    const other = candidate.split('/');
+    // Keep the last `kept` parts of the path; what comes before them moved.
+    for (let kept = 0; kept < Math.min(first.length, other.length); kept++) {
+      if (kept && first[first.length - kept] !== other[other.length - kept]) break;
+      const from = first.slice(0, first.length - kept).join('/');
+      const to = other.slice(0, other.length - kept).join('/');
+      const moves = new Map<string, string>();
+      for (const path of removed) {
+        const target = path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : null;
+        if (!target || !addedSet.has(target)) break;
+        moves.set(path, target);
+      }
+      if (moves.size === removed.length) return moves;
+    }
+  }
+  return new Map();
+}
