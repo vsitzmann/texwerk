@@ -401,7 +401,8 @@ class PdfView {
         if (entry.isIntersecting) void this.renderPage(Number((entry.target as HTMLElement).dataset.index));
       }
     }, { root: this.scroll, rootMargin: '600px 0px' });
-    new ResizeObserver(() => { if (this.fitWidth && this.doc) this.applyScale(this.fitScale()); }).observe(this.scroll);
+    // Observe border-box so a scrollbar appearing/disappearing cannot trigger a resize loop.
+    new ResizeObserver(() => { if (this.fitWidth && this.doc) this.applyScale(this.fitScale()); }).observe(this.scroll, { box: 'border-box' });
     this.scroll.addEventListener('wheel', (e) => {
       if (!e.ctrlKey) return;
       e.preventDefault();
@@ -491,7 +492,8 @@ class PdfView {
     }
   }
 
-  private applyScale(scale: number): void {
+  private applyScale(scale: number): boolean {
+    if (Math.abs(scale - this.scale) < 1e-4) return false;
     const anchor = this.scroll.scrollHeight > 0 ? (this.scroll.scrollTop + this.scroll.clientHeight / 2) / this.scroll.scrollHeight : 0;
     this.scale = scale;
     this.layout();
@@ -504,16 +506,19 @@ class PdfView {
       if (r.bottom > view.top - 600 && r.top < view.bottom + 600) void this.renderPage(Number(p.el.dataset.index));
     }
     this.onZoom?.();
+    return true;
   }
 
   zoom(factor: number): void {
+    const wasFit = this.fitWidth;
     this.fitWidth = false;
-    this.applyScale(Math.max(0.2, Math.min(5, this.scale * factor)));
+    if (!this.applyScale(Math.max(0.2, Math.min(5, this.scale * factor))) && wasFit) this.onZoom?.();
   }
 
   fit(): void {
+    const wasFit = this.fitWidth;
     this.fitWidth = true;
-    this.applyScale(this.fitScale());
+    if (!this.applyScale(this.fitScale()) && !wasFit) this.onZoom?.();
   }
 
   /** Pages draw one at a time, so each one's time is its own (and the first visible comes first). */
