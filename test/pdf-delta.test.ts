@@ -148,3 +148,22 @@ test('a document with an error is not rerun from scratch on every compile, but i
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('BibTeX finds the .bib and .bst when the project path has a colon in it', { skip: !hasTex && 'latexmk is not installed' }, async () => {
+  // latexmk runs BibTeX in the build directory and adds the project directory
+  // to BIBINPUTS, where a colon ("ICML 2027: …") splits the path in two.
+  const { runLatexmk } = await import('../src/server/compile.ts');
+  const parent = await mkdtemp(join(tmpdir(), 'texwerk-colon-'));
+  const dir = join(parent, 'ICML 2027: Video');
+  try {
+    await mkdir(dir);
+    await writeFile(join(dir, 'main.tex'), '\\documentclass{article}\\begin{document}\\cite{k}\\bibliography{refs}\\bibliographystyle{mystyle}\\end{document}\n');
+    await writeFile(join(dir, 'refs.bib'), '@misc{k, title={T}, author={A}, year=2020}\n');
+    await writeFile(join(dir, 'mystyle.bst'), await readFile(execFileSync('kpsewhich', ['plain.bst'], { encoding: 'utf8' }).trim()));
+    const run = await runLatexmk(dir, { mainFile: 'main.tex', engine: 'pdflatex', autoCompile: false });
+    assert.deepEqual(run.issues.filter((i) => i.level === 'error'), [], run.output);
+    assert.ok(run.ok && run.pdf, run.output);
+  } finally {
+    await rm(parent, { recursive: true, force: true });
+  }
+});
