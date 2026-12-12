@@ -149,10 +149,18 @@ function latexmk(projectDir: string, outDir: string, args: string[]): Promise<{ 
   return new Promise((resolve) => {
     let text = '';
     const [command, commandArgs] = sandboxed('latexmk', args, projectDir, outDir);
+    // latexmk runs BibTeX inside the build directory and adds the project's
+    // absolute path to BIBINPUTS/BSTINPUTS. A colon in that path ("ICML 2027:
+    // …") splits it in two, and BibTeX finds neither the .bib nor the .bst.
+    // The project relative to the build directory has no colon in it.
+    const fromBuild = relative(outDir, projectDir) || '.';
+    const bibPath = `.${delimiter}${fromBuild}${delimiter}`;
     const child = spawn(command, commandArgs, { cwd: projectDir, env: {
       ...process.env, max_print_line: '1000',
       // The project first, then our overrides, then TeX Live (the empty entry).
       TEXINPUTS: `.${delimiter}${TEX_OVERRIDES}${delimiter}`,
+      BIBINPUTS: bibPath,
+      BSTINPUTS: bibPath,
     } });
     const timer = setTimeout(() => { text += '\n[TeXWerk] Compile timed out and was stopped.\n'; child.kill('SIGKILL'); }, TIMEOUT_MS);
     child.stdout.on('data', (d) => { text += d; });
