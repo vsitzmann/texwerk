@@ -81,7 +81,7 @@ try {
     await page.waitForSelector(`.thread-card.selected[data-id="${id}"]`);
     assert.equal(await page.locator('.viewer-tabs .tab.active').textContent().then((t) => t?.startsWith('Comments')), true);
     assert.equal(await page.locator('.editor-host').count(), 1);
-    await page.waitForFunction(() => document.querySelector('.pane .path')?.textContent === 'main.tex');
+    await page.waitForFunction(() => document.querySelector('.editor-tabs .etab.active')?.getAttribute('title') === 'main.tex');
     assert.ok(!new URL(page.url()).searchParams.has('comment'), 'the comment parameter is dropped after use');
   });
 

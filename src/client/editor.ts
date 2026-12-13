@@ -1,12 +1,14 @@
 import * as Y from 'yjs';
 import { Awareness } from 'y-protocols/awareness';
-import { colorFor } from '@shared/files.ts';
+import { colorFor, detectMoves } from '@shared/files.ts';
 import { Provider } from '@shared/provider.ts';
 import { formatMegabytes, GITHUB_MAX_FILE_BYTES, LARGE_FILE_BYTES, pdfSizeLevel, PDF_SIZE_BAD, PDF_SIZE_WARN, type BinInfo, type CompileSummary, type Identity, type ProjectSettings, type ServerEvent } from '@shared/protocol.ts';
 import { CodeEditor } from './codeEditor.ts';
 import { FileTree } from './tree.ts';
+import { EditorTabs } from './editorTabs.ts';
 import { HistoryView } from './historyView.ts';
 import { Viewer, type FigureClick, type PdfPin, type SlowPage } from './viewer.ts';
+import { EditorView } from '@codemirror/view';
 import { Comments } from './comments.ts';
 import { Chat } from './chat.ts';
 import { authorRuns } from '@shared/provenance.ts';
@@ -45,6 +47,8 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   let compile: CompileSummary | null = null;
   let current: CodeEditor | null = null;
   let currentPath: string | null = null;
+  let currentText: Y.Text | null = null;
+  let pendingMove: string | null = null;
   let historyView: HistoryView | null = null;
 
   // ------------------------------------------------------------ chrome
@@ -68,8 +72,13 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   // Narrow windows show one of editor and viewer at a time.
   const paneToggle = h('button', { class: 'pane-toggle', title: 'Switch between the editor and the PDF' }, 'PDF');
   paneToggle.addEventListener('click', () => {
+    if (!body.classList.contains('show-viewer')) saveViewState();
     const showing = body.classList.toggle('show-viewer');
     paneToggle.textContent = showing ? 'Editor' : 'PDF';
+    if (!showing && !historyView && currentPath && !restoreViewState(currentPath) && current) {
+      current.view.dispatch({ effects: EditorView.scrollIntoView(current.view.state.selection.main.head, { y: 'center' }) });
+      current.view.focus();
+    }
   });
   const roBadge = h('span', { class: 'readonly-badge', title: 'You have view-only access to this project', hidden: true }, 'view only');
   const titleEl = h('span', { class: 'title', title: project }, projectName);
@@ -93,7 +102,17 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
 
   const setStatus = (text: string | null) => { statusBusy.textContent = text ?? ''; };
 
-  const editorHead = h('div', { class: 'pane-head' }, h('span', { class: 'label' }, 'Editor'));
+  const tabs = new EditorTabs({
+    project: () => project,
+    exists: (path) => texts.has(path),
+    mainFile: () => settings.mainFile,
+    onSelect: (path) => openFile(path),
+    onEmpty: () => showPlaceholder(),
+    onClose: (path) => viewStates.delete(path),
+  });
+  // The editor's own switches, beside the tabs while a file is open.
+  const editorTools = h('span', { class: 'editor-tools', hidden: true });
+  const editorHead = h('div', { class: 'pane-head editor-head' }, tabs.root);
   // Authors: colour the text by who last wrote each part of it.
   const authorsMap = doc.getMap<AuthorInfo>('authors');
   let showAuthors = false;
@@ -157,6 +176,8 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     current?.view.focus();
   });
   authorsMap.observe(() => scheduleAuthors());
+  editorTools.append(authorsBtn, spellBtn, vimBtn);
+  editorHead.append(authorsLegend, editorTools);
   const editorHost = h('div', { class: 'editor-host' });
   const editorPane = h('div', { class: 'pane' }, editorHead, editorHost);
 
@@ -313,6 +334,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
 
   function revealThread(t: CommentThread): void {
     if (t.from === null) { toast('The text this comment was on has been deleted.'); return; }
+    viewStates.delete(t.path);
     openFile(t.path);
     setTimeout(() => current?.selectRange(t.from!, t.to!), 0);
   }
@@ -387,6 +409,8 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     onSynced: () => {
       if (synced) return;
       synced = true;
+      // Tabs kept from last time, less those whose files are gone since.
+      tabs.prune();
       const initial = pendingOpen && (texts.has(pendingOpen) || bins.has(pendingOpen)) ? pendingOpen
         : settings.mainFile && texts.has(settings.mainFile) ? settings.mainFile
           : [...texts.keys()].find((p) => p.endsWith('.tex')) ?? null;
@@ -423,6 +447,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
       void api<{ compile: CompileSummary; output: string; log: string }>('GET', `/api/compile?project=${encodeURIComponent(project)}`)
         .then((r) => viewer.setCompile(r.compile, r.output, r.log));
       tree.render();
+      tabs.render();
     } else if (event.t === 'compile') {
       setCompile(event.compile);
       if (event.compile.state === 'done') {
@@ -432,10 +457,15 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     } else if (event.t === 'settings') {
       settings = event.settings;
       tree.render();
+      tabs.render();
     } else if (event.t === 'history' || event.t === 'git') {
       if (historyView) scheduleHistoryRefresh();
     } else if (event.t === 'renamed') {
-      if (currentPath === event.from) setTimeout(() => openFile(event.to), 30);
+      // Sent after the server finished copying the moved file's text, so open
+      // it immediately; texts.observe already moved the tab and view state.
+      if ((event.from === currentPath || event.to === pendingMove) && texts.has(event.to)) {
+        openFile(event.to, undefined, true);
+      }
     } else if (event.t === 'moved') {
       followMove(event.to);
     } else if (event.t === 'notice') {
@@ -449,10 +479,12 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     updateTitleAffordance();
     for (const b of [compileMore, labelBtn, gitBtn, agentBtn]) b.hidden = readOnly;
     tree.setReadOnly(readOnly);
-    if (currentPath) {
+    if (currentPath && texts.has(currentPath)) {
       const path = currentPath;
+      saveViewState();
       currentPath = null;
-      openFile(path);
+      currentText = null;
+      openFile(path, undefined, true);
     }
   }
 
@@ -466,7 +498,9 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
    */
   function followMove(to: string): void {
     if (to === project) return;
+    const from = project;
     project = to;
+    tabs.projectMoved(from);
     projectName = to.split('/').pop()!;
     if (!titleEl.querySelector('input')) titleEl.textContent = projectName;
     updateDocumentTitle();
@@ -529,28 +563,40 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
 
   // ------------------------------------------------------------ files
   function showPlaceholder(): void {
+    saveViewState();
     current?.destroy();
     current = null;
     currentPath = null;
-    editorHead.replaceChildren(h('span', { class: 'label' }, 'Editor'));
+    currentText = null;
+    pendingMove = null;
+    editorTools.hidden = true;
+    authorsLegend.replaceChildren();
     editorHost.replaceChildren(h('div', { class: 'editor-placeholder' },
       h('div', {}, h('div', {}, 'No file open.'), h('div', { class: 'muted' }, 'Pick a file on the left, or drop files there to upload.'))));
     awareness.setLocalStateField('file', null);
     awareness.setLocalStateField('cursor', null);
+    statusCursor.textContent = '';
     tree.select(null);
+    const url = new URL(location.href);
+    url.searchParams.delete('file');
+    history.replaceState(null, '', url);
   }
 
-  function openFile(path: string, line?: number): void {
-    if (historyView) closeHistory();
+  function openFile(path: string, line?: number, keepHistory = false): void {
     const ytext = texts.get(path);
     if (!ytext) {
       const info = bins.get(path);
       if (!info) { toast(`${path} is not in the project`, 'bad'); return; }
+      if (historyView && !keepHistory) closeHistory();
       viewer.showFile(path, info.hash);
       tree.setViewing(path);
       return;
     }
-    if (currentPath !== path) {
+    const rebind = currentPath !== path || currentText !== ytext;
+    if (historyView && !keepHistory) closeHistory(!rebind && !line);
+    pendingMove = null;
+    if (rebind) {
+      saveViewState();
       current?.destroy();
       // Our caret leaves the old file before it appears in the new one.
       awareness.setLocalStateField('cursor', null);
@@ -576,33 +622,138 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
         onOpenThread: (ids, rect) => comments.openThread(ids[0], rect),
       });
       currentPath = path;
+      currentText = ytext;
       updateEditorComments();
       awareness.setLocalStateField('file', path);
-      const isMain = path === settings.mainFile;
-      editorHead.replaceChildren(
-        h('span', { class: 'label' }, 'Editor'),
-        h('span', { class: 'path' }, path),
-        isMain ? h('span', { class: 'main-badge', style: 'color:var(--yellow);font-size:9.5px' }, 'MAIN') : '',
-        h('span', { class: 'spacer' }),
-        authorsLegend,
-        authorsBtn,
-        spellBtn,
-        vimBtn);
+      tabs.open(path);
+      editorTools.hidden = false;
       updateAuthors();
       tree.select(path);
       const url = new URL(location.href);
       url.searchParams.set('file', path);
       history.replaceState(null, '', url);
+      if (!line && restoreViewState(path)) return;
     }
-    if (line) setTimeout(() => current?.goToLine(line), 0);
-    else current!.view.focus();
+    if (line) {
+      viewStates.delete(path);
+      setTimeout(() => current?.goToLine(line), 0);
+    } else if (!historyView) current!.view.focus();
   }
 
-  // An open file deleted or renamed elsewhere.
+  // ------------------------------------------------------------ tab state
+  // Where the caret and the scroll were in each file, for coming back to it
+  // from its tab. Both are kept as positions in the shared text, so they stay
+  // on their words while others edit above them: the caret, and the line at
+  // the top of the view with how far it was scrolled past. A moved file is a
+  // new text on the server, where those positions mean nothing: then the
+  // plain offsets kept beside them, as the text is the same, place them.
+  type Spot = { rel: Y.RelativePosition | null; index: number };
+  type ViewState = { anchor: Spot; head: Spot; top: Spot; past: number };
+  const viewStates = new Map<string, ViewState>();
+
+  function captureViewState(): ViewState | null {
+    if (!current || !currentPath) return null;
+    const ytext = currentText;
+    const spot = (index: number): Spot => ({ rel: ytext ? Y.createRelativePositionFromTypeIndex(ytext, index) : null, index });
+    const { view } = current;
+    const { anchor, head } = view.state.selection.main;
+    // Hidden (History view, or PDF view on a narrow screen): layout reads 0, so
+    // keep the last captured scroll instead of overwriting it with the top.
+    if (view.scrollDOM.clientHeight === 0) {
+      const prev = viewStates.get(currentPath);
+      return prev ? { ...prev, anchor: spot(anchor), head: spot(head) } : null;
+    }
+    const height = Math.max(0, view.scrollDOM.getBoundingClientRect().top - view.documentTop);
+    const line = view.lineBlockAtHeight(height);
+    return { anchor: spot(anchor), head: spot(head), top: spot(line.from), past: Math.max(0, height - line.top) };
+  }
+
+  function saveViewState(): void {
+    const state = captureViewState();
+    if (state && currentPath && texts.has(currentPath)) viewStates.set(currentPath, state);
+  }
+
+  /** Put the caret and the scroll back where they were in `path`; false if there is nothing to restore. */
+  function restoreViewState(path: string): boolean {
+    const state = viewStates.get(path);
+    const ytext = texts.get(path);
+    if (!state || !current || !ytext) return false;
+    const len = current.view.state.doc.length;
+    const at = ({ rel, index }: Spot) => {
+      const abs = rel && Y.createAbsolutePositionFromRelativePosition(rel, doc);
+      return Math.min(len, abs && abs.type === ytext ? abs.index : index);
+    };
+    current.view.dispatch({
+      selection: { anchor: at(state.anchor), head: at(state.head) },
+      // A scroll asked for after this one (following someone, opening a comment) wins.
+      effects: EditorView.scrollIntoView(at(state.top), { y: 'start', yMargin: -state.past }),
+    });
+    if (!historyView) current.view.focus();
+    return true;
+  }
+
+  // Files leaving the project. The server moves a file or folder in one
+  // change that takes the old paths away and adds the new ones (each a new
+  // text, filled in the changes right after): then tabs, caret and scroll go
+  // along. Paths that went without coming back elsewhere were deleted; their
+  // tabs close, unless the file is back within a moment (an editor or agent
+  // saving by replacing the file).
   texts.observe((event) => {
-    if (currentPath && event.keysChanged.has(currentPath) && !texts.has(currentPath)) {
-      const gone = currentPath;
-      setTimeout(() => { if (currentPath === gone && !texts.has(gone)) showPlaceholder(); }, 60);
+    const removed: string[] = [];
+    const added: string[] = [];
+    for (const [key, change] of event.changes.keys) {
+      if (change.action === 'delete') removed.push(key);
+      else if (change.action === 'add') added.push(key);
+    }
+    // Active file replaced by a new Y.Text (e.g. deleted and recreated within
+    // the grace window by an editor or agent saving atomically): rebind the
+    // editor to the new text while keeping the tab and caret/scroll offsets.
+    if (currentPath && event.keysChanged.has(currentPath)) {
+      const live = texts.get(currentPath);
+      if (live && live !== currentText) {
+        const path = currentPath;
+        const state = captureViewState();
+        if (state) viewStates.set(path, state);
+        currentPath = null;
+        currentText = null;
+        openFile(path, undefined, true);
+      }
+    }
+    if (!removed.length) return;
+    const activeBefore = pendingMove ?? currentPath;
+    const moves = detectMoves(removed, added);
+    for (const [from, to] of moves) {
+      const state = from === currentPath ? captureViewState() : viewStates.get(from);
+      viewStates.delete(from);
+      if (state) viewStates.set(to, state);
+      tabs.rename(from, to);
+    }
+    const moved = activeBefore ? moves.get(activeBefore) : undefined;
+    if (moved) {
+      pendingMove = moved;
+      // Fallback if the `renamed` event does not open it first (e.g. a move
+      // arriving in a sync batch without a separate event).
+      setTimeout(() => { if (pendingMove === moved && texts.has(moved)) openFile(moved, undefined, true); }, 250);
+    }
+    const deleted = removed.filter((p) => !moves.has(p));
+    if (deleted.length) {
+      setTimeout(() => {
+        const gone = deleted.filter((p) => !texts.has(p));
+        const active = pendingMove ?? currentPath;
+        // Close background tabs before the active one, so a deleted neighbour
+        // (e.g. from deleting a folder) is not picked to replace it.
+        for (const p of gone) {
+          if (p === active) continue;
+          viewStates.delete(p);
+          tabs.remove(p);
+        }
+        if (active && gone.includes(active)) {
+          pendingMove = null;
+          viewStates.delete(active);
+          const next = tabs.remove(active);
+          if (next) openFile(next, undefined, true); else showPlaceholder();
+        }
+      }, 60);
     }
   });
   bins.observe((event) => {
@@ -662,6 +813,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   function followPeer(state: PeerState): void {
     if (!state.file) return;
     openFile(state.file);
+    viewStates.delete(state.file);
     const cursor = state.cursor as { head?: unknown } | null | undefined;
     const ytext = texts.get(state.file);
     if (cursor?.head && ytext && current) {
@@ -725,6 +877,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
       const r = await api<{ settings: ProjectSettings }>('POST', `/api/settings?project=${encodeURIComponent(project)}`, patch);
       settings = r.settings;
       tree.render();
+      tabs.render();
     } catch (err) { toast((err as Error).message, 'bad'); }
   }
 
@@ -773,7 +926,8 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
 
   function openHistory(): void {
     if (historyView) { closeHistory(); return; }
-    historyView = new HistoryView({ project: () => project, onClose: closeHistory, onLabel: openLabelDialog });
+    saveViewState();
+    historyView = new HistoryView({ project: () => project, onClose: () => closeHistory(), onLabel: openLabelDialog });
     editorPane.style.display = 'none';
     rightSplit.style.display = 'none';
     viewer.root.style.display = 'none';
@@ -782,7 +936,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     void historyView.refresh().catch((err) => toast((err as Error).message, 'bad'));
   }
 
-  function closeHistory(): void {
+  function closeHistory(restore = true): void {
     historyView?.destroy();
     historyView?.root.remove();
     historyView = null;
@@ -790,6 +944,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     rightSplit.style.display = '';
     viewer.root.style.display = '';
     historyBtn.classList.remove('on');
+    if (restore && currentPath) restoreViewState(currentPath);
   }
   historyBtn.addEventListener('click', openHistory);
 

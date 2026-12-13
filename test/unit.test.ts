@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import * as Y from 'yjs';
-import { cleanPath, cleanProjectName, isBuildArtifact, isEditorTempFile, isTextFile } from '../src/shared/files.ts';
+import { cleanPath, cleanProjectName, detectMoves, isBuildArtifact, isEditorTempFile, isTextFile } from '../src/shared/files.ts';
+import { folderLabels } from '../src/client/editorTabs.ts';
 import { applyEditsToYText, editsBetween, setYText } from '../src/shared/textDiff.ts';
 import { parseLog } from '../src/server/compile.ts';
 import { findInclude, graphicsPaths, includesOnLine, resolveGraphic } from '../src/shared/figures.ts';
@@ -693,4 +694,35 @@ test('deleting an open project\'s folder on disk does not crash the server', asy
     process.off('unhandledRejection', onRejection);
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('detectMoves: a rename or folder move in one change, told apart from deletions', () => {
+  const moves = (removed: string[], added: string[]) => Object.fromEntries(detectMoves(removed, added));
+  // A file renamed in place, or moved into another folder.
+  assert.deepEqual(moves(['intro.tex'], ['introduction.tex']), { 'intro.tex': 'introduction.tex' });
+  assert.deepEqual(moves(['sections/intro.tex'], ['chapters/one/intro.tex']), { 'sections/intro.tex': 'chapters/one/intro.tex' });
+  // A folder renamed: everything in it, at any depth.
+  assert.deepEqual(moves(['appendix/a.tex', 'appendix/proofs/b.tex'], ['extras/a.tex', 'extras/proofs/b.tex']),
+    { 'appendix/a.tex': 'extras/a.tex', 'appendix/proofs/b.tex': 'extras/proofs/b.tex' });
+  // A folder moved up out of its parent, keeping its name.
+  assert.deepEqual(moves(['figs/plots/a.tex', 'figs/plots/b.tex'], ['plots/a.tex', 'plots/b.tex']),
+    { 'figs/plots/a.tex': 'plots/a.tex', 'figs/plots/b.tex': 'plots/b.tex' });
+  // Deletions: nothing added, or what was added is not where the removed files would go.
+  assert.deepEqual(moves(['a.tex', 'b.tex'], []), {});
+  assert.deepEqual(moves(['old/a.tex', 'old/b.tex'], ['new/a.tex']), {});
+  assert.deepEqual(moves(['old.tex'], ['new1.tex', 'new2.tex']), {});
+  assert.deepEqual(moves(['x/a.tex', 'y/b.tex'], ['z/a.tex', 'z/b.tex']), {});
+});
+
+test('folderLabels: disambiguates open files that share a basename', () => {
+  const labels = (paths: string[]) => Object.fromEntries(folderLabels(paths));
+  assert.deepEqual(labels(['main.tex', 'sections/intro.tex']), {});
+  assert.deepEqual(labels(['sections/intro.tex', 'appendix/intro.tex']),
+    { 'sections/intro.tex': 'sections', 'appendix/intro.tex': 'appendix' });
+  assert.deepEqual(labels(['intro.tex', 'sections/intro.tex']),
+    { 'intro.tex': '/', 'sections/intro.tex': 'sections' });
+  assert.deepEqual(labels(['a/method/intro.tex', 'b/method/intro.tex', 'c/intro.tex']),
+    { 'a/method/intro.tex': 'a/method', 'b/method/intro.tex': 'b/method', 'c/intro.tex': 'c' });
+  assert.deepEqual(labels(['a/x/intro.tex', 'x/intro.tex']),
+    { 'a/x/intro.tex': 'a/x', 'x/intro.tex': 'x' });
 });
