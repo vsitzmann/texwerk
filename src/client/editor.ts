@@ -166,6 +166,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     setStatus,
     getMainFile: () => settings.mainFile,
     setMainFile: (path) => void saveSettings({ mainFile: path }),
+    toggleCollapsed: () => setTreeCollapsed(body, !body.classList.contains('tree-collapsed')),
   });
   const viewer = new Viewer({
     project: () => project,
@@ -1083,10 +1084,27 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
 
 function restoreLayout(body: HTMLElement): void {
   try {
-    const saved = JSON.parse(localStorage.getItem('texwerk-layout') ?? '{}') as { tree?: number; viewer?: number };
+    const saved = JSON.parse(localStorage.getItem('texwerk-layout') ?? '{}') as { tree?: number; viewer?: number; treeCollapsed?: boolean };
     if (saved.tree) body.style.setProperty('--tree-w', `${saved.tree}px`);
     if (saved.viewer) body.style.setProperty('--viewer-w', `${saved.viewer}px`);
+    body.classList.toggle('tree-collapsed', Boolean(saved.treeCollapsed));
   } catch { /* defaults */ }
+}
+
+function saveLayout(body: HTMLElement): void {
+  try {
+    localStorage.setItem('texwerk-layout', JSON.stringify({
+      tree: parseInt(body.style.getPropertyValue('--tree-w')) || undefined,
+      viewer: parseInt(body.style.getPropertyValue('--viewer-w')) || undefined,
+      treeCollapsed: body.classList.contains('tree-collapsed') || undefined,
+    }));
+  } catch { /* ignore */ }
+}
+
+/** Fold the file tree into a thin rail, leaving the room to the editor and the PDF. */
+function setTreeCollapsed(body: HTMLElement, collapsed: boolean): void {
+  body.classList.toggle('tree-collapsed', collapsed);
+  saveLayout(body);
 }
 
 function bindSplitter(handle: HTMLElement, body: HTMLElement, side: 'left' | 'right'): void {
@@ -1095,8 +1113,18 @@ function bindSplitter(handle: HTMLElement, body: HTMLElement, side: 'left' | 'ri
     handle.setPointerCapture(e.pointerId);
     handle.classList.add('dragging');
     const rect = body.getBoundingClientRect();
+    const startTreeW = body.style.getPropertyValue('--tree-w');
     const move = (ev: PointerEvent) => {
       if (side === 'left') {
+        // Dragged most of the way to the edge: fold the tree away, as in VS
+        // Code, keeping the width it had for when it comes back.
+        const collapse = ev.clientX - rect.left < 70;
+        body.classList.toggle('tree-collapsed', collapse);
+        if (collapse) {
+          if (startTreeW) body.style.setProperty('--tree-w', startTreeW);
+          else body.style.removeProperty('--tree-w');
+          return;
+        }
         const w = Math.max(140, Math.min(500, ev.clientX - rect.left));
         body.style.setProperty('--tree-w', `${w}px`);
       } else {
@@ -1108,12 +1136,7 @@ function bindSplitter(handle: HTMLElement, body: HTMLElement, side: 'left' | 'ri
       handle.classList.remove('dragging');
       handle.removeEventListener('pointermove', move);
       handle.removeEventListener('pointerup', up);
-      try {
-        localStorage.setItem('texwerk-layout', JSON.stringify({
-          tree: parseInt(body.style.getPropertyValue('--tree-w')) || undefined,
-          viewer: parseInt(body.style.getPropertyValue('--viewer-w')) || undefined,
-        }));
-      } catch { /* ignore */ }
+      saveLayout(body);
     };
     handle.addEventListener('pointermove', move);
     handle.addEventListener('pointerup', up);

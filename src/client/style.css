@@ -198,6 +198,13 @@ code { color: var(--cyan); }
 }
 .splitter { background: var(--line); cursor: col-resize; }
 .splitter:hover, .splitter.dragging { background: var(--accent); }
+/* The file tree folded into a rail. Its splitter keeps its grid column (the
+   history view is placed by column), at no width; one being dragged stays
+   grabbable, so dragging back out of the edge opens the tree again. */
+.body.tree-collapsed { grid-template-columns: 26px 0 minmax(200px, 1fr) 4px var(--viewer-w, 45%); }
+.body.tree-collapsed > .splitter:not(.right):not(.dragging) { visibility: hidden; }
+.body.tree-collapsed > .tree-pane { border-right: 1px solid var(--line); }
+.body.tree-collapsed > .tree-pane > :not(.tree-rail) { display: none; }
 
 .pane { display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--bg); }
 .pane-head {
@@ -254,6 +261,26 @@ code { color: var(--cyan); }
 .tree-row input.rename { flex: 1; min-width: 0; padding: 1px 4px; height: 20px; }
 .tree-empty { padding: 16px 12px; color: var(--muted); }
 .tree-hint { padding: 8px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 10.5px; }
+.tree-pane .pane-head { gap: 2px; }
+.tree-pane .pane-head .label { margin-right: 4px; }
+.tree-pane .pane-head button.icon { padding: 2px 5px; }
+.tree-pane .tree-collapse { margin-left: -4px; padding: 0 5px; color: var(--muted); font-size: 14px; line-height: 18px; }
+.tree-pane .tree-collapse:hover:not(:disabled) { color: var(--text); }
+.tree-rail { display: none; }
+.body.tree-collapsed .tree-rail {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
+.body.tree-collapsed .tree-rail:hover { background: var(--panel-2); color: var(--text); }
+.tree-rail .chevron { font-size: 14px; line-height: 16px; }
+.tree-rail .label { writing-mode: vertical-rl; font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; }
 
 /* ---------------------------------------------------------------- editor */
 

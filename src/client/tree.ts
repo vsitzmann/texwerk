@@ -19,6 +19,8 @@ export interface TreeOptions {
   setStatus: (text: string | null) => void;
   getMainFile: () => string;
   setMainFile: (path: string) => void;
+  /** Fold the tree away into a thin rail, or bring it back. */
+  toggleCollapsed: () => void;
 }
 
 interface TrashItem { id: string; kind: string; path: string; deletedAt: string; deletedBy: string }
@@ -63,9 +65,13 @@ export class FileTree {
       h('button', { class: 'ghost icon', title: 'New folder', onclick: () => void this.newFolder('') }, '+dir'),
       h('button', { class: 'ghost icon', title: 'Upload files', onclick: () => this.pickUpload('') }, '↑'));
     const trashBtn = h('button', { class: 'ghost icon', title: 'Trash: deleted files and folders', onclick: () => void this.showTrash() }, 'trash');
-    const head = h('div', { class: 'pane-head' }, h('span', { class: 'label' }, 'Files'), h('span', { class: 'spacer' }), ...this.headButtons, trashBtn);
+    const collapseBtn = h('button', { class: 'ghost icon tree-collapse', title: 'Hide the file tree', onclick: () => opts.toggleCollapsed() }, '‹');
+    const head = h('div', { class: 'pane-head' }, collapseBtn, h('span', { class: 'label' }, 'Files'), h('span', { class: 'spacer' }), ...this.headButtons, trashBtn);
     this.hint = h('div', { class: 'tree-hint' }, 'Drop files or folders here to upload.');
-    this.root.append(head, this.list, this.hint);
+    // What is left of the tree while it is folded away: a strip that brings it back.
+    const rail = h('button', { class: 'tree-rail', title: 'Show the file tree', onclick: () => opts.toggleCollapsed() },
+      h('span', { class: 'chevron' }, '›'), h('span', { class: 'label' }, 'Files'));
+    this.root.append(head, this.list, this.hint, rail);
     for (const map of [opts.texts, opts.bins, opts.dirs]) map.observe(() => this.queueRender());
     this.bindDrop(this.list, () => '');
     this.list.addEventListener('contextmenu', (e) => {
